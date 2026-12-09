@@ -1,0 +1,26 @@
+diff --git a/alacritty/src/event.rs b/alacritty/src/event.rs
+index 46ecdadd..a6a809c9 100644
+--- a/alacritty/src/event.rs
++++ b/alacritty/src/event.rs
+@@ -2005,8 +2005,19 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
+                         *self.ctx.occluded = occluded;
+                     },
+                     WindowEvent::DroppedFile(path) => {
+-                        let path: String = path.to_string_lossy().into();
+-                        self.ctx.paste(&(path + " "), true);
++                        let path = path.to_string_lossy();
++                        let mut escaped = String::new();
++
++                        for c in path.chars() {
++                            if !c.is_ascii_alphanumeric()
++                                && !matches!(c, '/' | '-' | '_' | '.')
++                            {
++                                escaped.push('\\');
++                            }
++                            escaped.push(c);
++                        }
++
++                        self.ctx.paste(&(escaped + " "), true);
+                     },
+                     WindowEvent::CursorLeft { .. } => {
+                         self.ctx.mouse.inside_text_area = false;
