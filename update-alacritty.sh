@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$HOME/Development/alacritty"
+ROOT="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO="$ROOT/alacritty"
 PATCH="$ROOT/patches/escape-drop.patch"
 VERSION_FILE="$ROOT/.installed-version"
