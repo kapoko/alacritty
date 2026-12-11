@@ -10,6 +10,114 @@ APP="/Applications/Alacritty.app"
 STAGED="/Applications/.Alacritty-update.app"
 BACKUP="/Applications/Alacritty.app.backup"
 
+LABEL="local.alacritty.updater"
+AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOG_DIR="$HOME/Library/Logs/AlacrittyUpdater"
+BACKGROUND=false
+
+xml_escape() {
+    printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g; s/'"'"'/\&apos;/g'
+}
+
+case "${1:-}" in
+    --install-launchagent)
+        [[ $# -eq 1 ]] || { echo "Expected only --install-launchagent."; exit 1; }
+        mkdir -p "$(dirname "$AGENT")" "$LOG_DIR"
+        # launchd does not inherit the interactive shell's PATH.
+        AGENT_PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        AGENT_TMP="$(mktemp "$AGENT.XXXXXX")"
+        trap 'rm -f "$AGENT_TMP"' EXIT
+        cat > "$AGENT_TMP" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>$(xml_escape "$ROOT/update-alacritty.sh")</string>
+        <string>--background</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key><string>$(xml_escape "$AGENT_PATH")</string>
+        <key>CARGO_HOME</key><string>$(xml_escape "${CARGO_HOME:-$HOME/.cargo}")</string>
+        <key>GIT_TERMINAL_PROMPT</key><string>0</string>
+    </dict>
+    <key>WorkingDirectory</key><string>$(xml_escape "$ROOT")</string>
+    <key>RunAtLoad</key><true/>
+    <key>StartInterval</key><integer>86400</integer>
+    <key>ProcessType</key><string>Background</string>
+    <key>StandardOutPath</key><string>$(xml_escape "$LOG_DIR/update.log")</string>
+    <key>StandardErrorPath</key><string>$(xml_escape "$LOG_DIR/error.log")</string>
+</dict>
+</plist>
+EOF
+        plutil -lint "$AGENT_TMP"
+        # Replace an existing registration when reinstalling.
+        if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+            launchctl bootout "gui/$(id -u)/$LABEL"
+        fi
+        mv "$AGENT_TMP" "$AGENT"
+        launchctl bootstrap "gui/$(id -u)" "$AGENT"
+        echo "Installed daily updater: $AGENT"
+        echo "Logs: $LOG_DIR"
+        exit 0
+        ;;
+    --uninstall-launchagent)
+        [[ $# -eq 1 ]] || { echo "Expected only --uninstall-launchagent."; exit 1; }
+        if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+            launchctl bootout "gui/$(id -u)/$LABEL"
+        fi
+        rm -f "$AGENT"
+        echo "Removed daily updater. Logs retained at: $LOG_DIR"
+        exit 0
+        ;;
+    --background)
+        [[ $# -eq 1 ]] || { echo "Expected only --background."; exit 1; }
+        BACKGROUND=true
+        echo "Update check: $(date)"
+        ;;
+    --help|-h)
+        echo "Usage: $0 [--install-launchagent | --uninstall-launchagent | --background]"
+        exit 0
+        ;;
+    "")
+        [[ $# -eq 0 ]] || { echo "Unexpected empty argument."; exit 1; }
+        ;;
+    *)
+        echo "Unknown option: $1 (use --help)"
+        exit 1
+        ;;
+esac
+
+# Serialize manual and scheduled updates before touching the source or app.
+LOCK="$ROOT/.update-lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+    echo "Another update is running (lock: $LOCK)."
+    exit 0
+fi
+
+PATCH_APPLIED=false
+cleanup() {
+    local status=$?
+    if [[ "$PATCH_APPLIED" == true ]]; then
+        git -C "$REPO" apply --reverse "$PATCH" || status=1
+    fi
+    rmdir "$LOCK" || status=1
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# A scheduled check must never interfere with a running terminal.
+if [[ "$BACKGROUND" == true ]] && pgrep -x alacritty >/dev/null; then
+    echo "Alacritty is running; skipping until the next scheduled check."
+    exit 0
+fi
+
 cd "$REPO"
 
 # Check required files
@@ -86,9 +194,7 @@ if ! git apply --check "$PATCH"; then
 fi
 
 git apply "$PATCH"
-
-# Remove only our patch, on both successful and failed updates.
-trap 'git apply --reverse "$PATCH"' EXIT
+PATCH_APPLIED=true
 
 # Build macOS application
 echo "Building $VERSION..."
