@@ -40,6 +40,27 @@ echo "Latest stable: $VERSION"
 # Include patch checksum so editing the patch triggers a rebuild
 BUILD_ID="$VERSION:$(shasum -a 256 "$PATCH" | awk '{print $1}')"
 
+# Don't overwrite unexpected local source changes
+if ! git diff --cached --quiet; then
+    echo "Staged source changes found. Aborting."
+    exit 1
+fi
+
+if ! git diff --quiet; then
+    if ! git diff | cmp -s "$PATCH" -; then
+        echo "Unexpected local modifications. Aborting."
+        exit 1
+    fi
+
+    # Remove the patch left behind by an earlier updater.
+    git apply --reverse "$PATCH"
+fi
+
+if [[ -n "$(git ls-files --others --exclude-standard)" ]]; then
+    echo "Untracked source files found. Aborting."
+    exit 1
+fi
+
 # Skip if the installed version and patch haven't changed
 if [[ -f "$VERSION_FILE" ]] &&
    [[ "$(cat "$VERSION_FILE")" == "$BUILD_ID" ]] &&
@@ -48,22 +69,9 @@ if [[ -f "$VERSION_FILE" ]] &&
     exit 0
 fi
 
-# Don't overwrite unexpected local source changes
-if ! git diff --quiet; then
-    if ! git diff | cmp -s "$PATCH" -; then
-        echo "Unexpected local modifications. Aborting."
-        exit 1
-    fi
-fi
-
-if [[ -n "$(git ls-files --others --exclude-standard)" ]]; then
-    echo "Untracked source files found. Aborting."
-    exit 1
-fi
-
 # Don't rebuild if Alacritty is running
 if pgrep -x alacritty >/dev/null; then
-    echo "Quit Alacritty before updating (run this from Ghostty)."
+    echo "Quit Alacritty before updating (run this from Terminal)."
     exit 1
 fi
 
@@ -78,6 +86,9 @@ if ! git apply --check "$PATCH"; then
 fi
 
 git apply "$PATCH"
+
+# Remove only our patch, on both successful and failed updates.
+trap 'git apply --reverse "$PATCH"' EXIT
 
 # Build macOS application
 echo "Building $VERSION..."
